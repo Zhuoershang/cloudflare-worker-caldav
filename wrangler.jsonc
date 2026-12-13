@@ -4,7 +4,7 @@
  */
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
-	"name": "my-first-worker",
+	"name": "cloudflare-worker-caldav",
 	"main": "src/index.js",
 	"compatibility_date": "2026-05-29",
 	"compatibility_flags": [
