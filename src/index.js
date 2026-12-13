@@ -1,6 +1,6 @@
 import { DAV_HEADERS, buildMultistatus, buildCalendarResource, buildEventList, parseReportBody, buildError, CALDAV_NS } from './xml';
 import { parseIcs, generateIcs, extractTimeRange } from './ical';
-import { getCalendar, listCalendars, createCalendar, deleteCalendar, getEvent, listEvents, upsertEvent, deleteEvent } from './db';
+import { getCalendar, listCalendars, createCalendar, deleteCalendar, getEvent, getEventsByUids, listEvents, upsertEvent, deleteEvent } from './db';
 import { authenticate, authChallengeResponse } from './auth';
 import { registerUser, changePassword, changeUsername, authenticateUser, deleteUser } from './users';
 
@@ -83,9 +83,9 @@ export default {
 
 		// --- API routes (admin-password auth, no CalDAV auth needed) ---
 		if (url.pathname === '/api/register' && method === 'POST') {
-			response = handleApiRegister(env, request);
+			response = await handleApiRegister(env, request);
 		} else if (url.pathname === '/api/delete-user' && method === 'POST') {
-			response = handleApiDeleteUser(env, request);
+			response = await handleApiDeleteUser(env, request);
 		} else {
 			// --- Auth required for everything else ---
 			const auth = await authenticate(request, env);
@@ -94,9 +94,9 @@ export default {
 			} else {
 				const authUser = auth.username;
 				if (url.pathname === '/api/change-password' && method === 'POST') {
-					response = handleApiChangePassword(env, authUser, request);
+					response = await handleApiChangePassword(env, authUser, request);
 				} else if (url.pathname === '/api/change-username' && method === 'POST') {
-					response = handleApiChangeUsername(env, authUser, request);
+					response = await handleApiChangeUsername(env, authUser, request);
 				} else {
 					// --- CalDAV routes ---
 					const { owner, calendar, uid } = parsePath(url.pathname);
@@ -113,35 +113,35 @@ export default {
 						response = new Response(`Forbidden: owner=${owner} user=${authUser}`, { status: 403, headers: DAV_HEADERS });
 					} else {
 						const calPath = calendar ? `/${owner}/${calendar}/` : null;
-		switch (method) {
-			case 'OPTIONS':
-				response = handleOptions(); break;
-			case 'PROPFIND':
-				response = await handlePropfind(env, owner, calPath, request); break;
-			case 'REPORT':
-				response = await handleReport(env, owner, calPath, request); break;
-			case 'GET':
-				response = await handleGet(env, calPath, uid); break;
-			case 'PUT':
-				response = await handlePut(env, calPath, uid, request); break;
-			case 'DELETE':
-				response = await handleDelete(env, calPath, uid); break;
-			case 'MKCALENDAR':
-				response = await handleMkcalendar(env, owner, calPath, request); break;
-			default:
-				response = new Response('Method Not Allowed', { status: 405, headers: { Allow: 'OPTIONS, PROPFIND, REPORT, GET, PUT, DELETE, MKCALENDAR' } });
-							}
+						switch (method) {
+							case 'OPTIONS':
+								response = handleOptions(); break;
+							case 'PROPFIND':
+								response = await handlePropfind(env, owner, calPath, request); break;
+							case 'REPORT':
+								response = await handleReport(env, owner, calPath, request); break;
+							case 'GET':
+								response = await handleGet(env, calPath, uid); break;
+							case 'PUT':
+								response = await handlePut(env, calPath, uid, request); break;
+							case 'DELETE':
+								response = await handleDelete(env, calPath, uid); break;
+							case 'MKCALENDAR':
+								response = await handleMkcalendar(env, owner, calPath, request); break;
+							default:
+								response = new Response('Method Not Allowed', { status: 405, headers: { Allow: 'OPTIONS, PROPFIND, REPORT, GET, PUT, DELETE, MKCALENDAR' } });
 						}
 					}
 				}
 			}
-			if (DEBUG && response) {
-				const cloned = response.clone();
-				const body = await cloned.text().catch(() => '(unreadable)');
-				console.log(`Resp: ${response.status} ${body.substring(0, 800)}`);
-			}
-			return response ? addCors(response, origin) : new Response('Not Found', { status: 404 });
-		},
+		}
+		if (DEBUG && response) {
+			const cloned = response.clone();
+			const body = await cloned.text().catch(() => '(unreadable)');
+			console.log(`Resp: ${response.status} ${body.substring(0, 800)}`);
+		}
+		return response ? addCors(response, origin) : new Response('Not Found', { status: 404 });
+	},
 	};
 
 // --- API handlers ---
@@ -327,7 +327,7 @@ async function handleReport(env, owner, calPath, request) {
 
 	// calendar-multiget REPORT (RFC 4791 §7.9)
 	if (body.includes('calendar-multiget')) {
-		return handleCalendarMultiget(calPath, db, body);
+		return handleCalendarMultiget(cal, db, body);
 	}
 
 	const query = parseReportBody(body);
@@ -351,7 +351,7 @@ async function handleSyncCollection(cal, calPath, db) {
 }
 
 
-async function handleCalendarMultiget(calPath, db, body) {
+async function handleCalendarMultiget(cal, db, body) {
 	// Extract hrefs from request body
 	const hrefs = [];
 	const hrefRegex = /<(?:D:|C:|CS:|CA:)?href[^>]*>([^<]+)<\/(?:D:|C:|CS:|CA:)?href>/g;
@@ -360,13 +360,20 @@ async function handleCalendarMultiget(calPath, db, body) {
 		hrefs.push(m[1]);
 	}
 
-	const responses = [];
-	for (const href of hrefs) {
-		// Extract UID from href: /admin/default/UID.ics
-		const uid = href.split('/').pop()?.replace('.ics', '') || '';
-		const event = await getEvent(db, calPath, uid);
+	// Resolve all requested hrefs in bulk (one D1 query per 99 uids) instead of
+	// one getEvent round trip per href.
+	const wanted = hrefs.map((href) => ({
+		href,
+		uid: href.split('/').pop()?.replace(/\.ics$/, '') || '',
+	}));
+	const uniqueUids = [...new Set(wanted.filter((w) => w.uid).map((w) => w.uid))];
+	const events = await getEventsByUids(db, cal.id, uniqueUids);
+	const byUid = new Map(events.map((ev) => [ev.uid, ev]));
+
+	const responses = wanted.map(({ href, uid }) => {
+		const event = uid ? byUid.get(uid) : undefined;
 		if (event) {
-			responses.push({
+			return {
 				href,
 				propstat: [{
 					status: 'HTTP/1.1 200 OK',
@@ -375,14 +382,13 @@ async function handleCalendarMultiget(calPath, db, body) {
 						{ ns: CALDAV_NS, name: 'calendar-data', value: event.ics_data },
 					],
 				}],
-			});
-		} else {
-			responses.push({
-				href,
-				propstat: [{ status: 'HTTP/1.1 404 Not Found', props: [] }],
-			});
+			};
 		}
-	}
+		return {
+			href,
+			propstat: [{ status: 'HTTP/1.1 404 Not Found', props: [] }],
+		};
+	});
 	return new Response(buildMultistatus(responses), { status: 207, headers: DAV_HEADERS });
 }
 
@@ -399,36 +405,45 @@ async function handleGet(env, calPath, uid) {
 async function handlePut(env, calPath, uid, request) {
 	if (!calPath || !uid) return new Response('Not Found', { status: 404 });
 	const db = env.CALDAV_DB;
-	const cal = await getCalendar(db, calPath);
-	if (!cal) return new Response(buildError('not-found'), { status: 404, headers: DAV_HEADERS });
+
+	// Single joined query: the calendar row plus the existing event's updated
+	// timestamp (null when the event does not exist yet).
+	const row = await db.prepare(
+		`SELECT c.id AS cal_id, e.updated AS event_updated
+		 FROM calendars c LEFT JOIN events e ON e.calendar_id = c.id AND e.uid = ?
+		 WHERE c.path = ?`
+	).bind(uid, calPath).first();
+	if (!row) return new Response(buildError('not-found'), { status: 404, headers: DAV_HEADERS });
 
 	const ifMatch = request.headers.get('If-Match');
 	const ifNoneMatch = request.headers.get('If-None-Match');
-	const existing = await getEvent(db, calPath, uid);
+	const existingUpdated = row.event_updated;
 
-	if (ifMatch && existing) {
-		if (existing.updated !== ifMatch.replace(/^"|"$/g, '')) {
+	if (ifMatch && existingUpdated) {
+		if (existingUpdated !== ifMatch.replace(/^"|"$/g, '')) {
 			return new Response('Precondition Failed', { status: 412 });
 		}
 	}
-	if (ifNoneMatch === '*' && existing) {
+	if (ifNoneMatch === '*' && existingUpdated) {
 		return new Response('Precondition Failed', { status: 412 });
 	}
 
 	const icsData = await request.text();
 	const parsed = parseIcs(icsData);
 	const eventUid = parsed.uid || uid;
-	if (existing && eventUid !== uid) {
+	if (existingUpdated && eventUid !== uid) {
 		return new Response('UID Mismatch', { status: 409 });
 	}
 
 	const { dtstart, dtend } = extractTimeRange(icsData);
 	if (!dtstart) return new Response('Missing DTSTART', { status: 400 });
 
-	await upsertEvent(db, calPath, uid, icsData, dtstart, dtend || dtstart);
+	const updated = await upsertEvent(db, row.cal_id, uid, icsData, dtstart, dtend || dtstart);
 	return new Response(null, {
-		status: existing ? 204 : 201,
-		headers: { ETag: `"${new Date().toISOString()}"` },
+		status: existingUpdated ? 204 : 201,
+		// Same string that was stored as `updated`, so this ETag matches the
+		// ones served by GET / REPORT and works with later If-Match requests.
+		headers: { ETag: `"${updated}"` },
 	});
 }
 
@@ -436,7 +451,9 @@ async function handleDelete(env, calPath, uid) {
 	const db = env.CALDAV_DB;
 	if (uid) {
 		if (!calPath) return new Response('Not Found', { status: 404 });
-		const deleted = await deleteEvent(db, calPath, uid);
+		const cal = await getCalendar(db, calPath);
+		if (!cal) return new Response('Not Found', { status: 404 });
+		const deleted = await deleteEvent(db, cal.id, uid);
 		return deleted ? new Response(null, { status: 204 }) : new Response('Not Found', { status: 404 });
 	}
 	if (calPath) {

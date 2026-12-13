@@ -16,7 +16,7 @@ async function hashPassword(password) {
 }
 
 // Verify password against stored hash
-async function verifyPassword(password, stored) {
+export async function verifyPassword(password, stored) {
 	const colonIdx = stored.indexOf(':');
 	if (colonIdx === -1) return false;
 	const salt = hexToBytes(stored.substring(0, colonIdx));
