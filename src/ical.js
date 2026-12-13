@@ -242,7 +242,13 @@ export function extractTimeRange(icsText) {
 		dtend = tzidToUTC(dtend, tzid);
 	}
 
-	return { dtstart, dtend };
+	// Recurring events: the master's dtstart is the FIRST occurrence, so
+	// time-range queries must include it whenever it starts before the window
+	// end (clients expand occurrences locally). Detect the property at line
+	// start to avoid matching "RRULE:" inside e.g. DESCRIPTION text.
+	const hasRrule = /(?:^|\r?\n)(?:RRULE|RDATE)[;:]/.test(icsText);
+
+	return { dtstart, dtend, hasRrule };
 }
 
 // Convert a local datetime string to UTC based on timezone

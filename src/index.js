@@ -435,10 +435,10 @@ async function handlePut(env, calPath, uid, request) {
 		return new Response('UID Mismatch', { status: 409 });
 	}
 
-	const { dtstart, dtend } = extractTimeRange(icsData);
+	const { dtstart, dtend, hasRrule } = extractTimeRange(icsData);
 	if (!dtstart) return new Response('Missing DTSTART', { status: 400 });
 
-	const updated = await upsertEvent(db, row.cal_id, uid, icsData, dtstart, dtend || dtstart);
+	const updated = await upsertEvent(db, row.cal_id, uid, icsData, dtstart, dtend || dtstart, hasRrule ? 1 : 0);
 	return new Response(null, {
 		status: existingUpdated ? 204 : 201,
 		// Same string that was stored as `updated`, so this ETag matches the

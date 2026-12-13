@@ -78,14 +78,17 @@ while ((match = compRegex.exec(icsContent)) !== null) {
 	const fullItem = `BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//CalDAV Worker//EN\r\n` +
 		`BEGIN:${compType}\r\n` + body + `END:${compType}\r\nEND:VCALENDAR\r\n`;
 
+	// Recurring flag for time-range queries (matches src/ical.js detection)
+	const hasRrule = /(?:^|\r?\n)(?:RRULE|RDATE)[;:]/.test(body) ? 1 : 0;
+
 	const esc = (s) => s.replace(/'/g, "''");
 
 	// content_type indicates the component type for the object
 	const contentType = `text/calendar; component=${compType.toLowerCase()}`;
 
 	sqlStatements.push(
-		`INSERT OR REPLACE INTO events (calendar_id, uid, ics_data, dtstart, dtend) ` +
-		`VALUES (1, '${esc(uid)}', '${esc(fullItem)}', '${esc(dtstart)}', '${esc(dtend)}');`
+		`INSERT OR REPLACE INTO events (calendar_id, uid, ics_data, dtstart, dtend, has_rrule) ` +
+		`VALUES (1, '${esc(uid)}', '${esc(fullItem)}', '${esc(dtstart)}', '${esc(dtend)}', ${hasRrule});`
 	);
 }
 

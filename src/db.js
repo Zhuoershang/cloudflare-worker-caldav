@@ -63,10 +63,14 @@ export async function getEventsByUids(db, calendarId, uids) {
 export async function listEvents(db, calendarPath, start, end) {
 	let result;
 	if (start && end) {
+		// Time-range query. Recurring events (RRULE/RDATE) only have their
+		// first occurrence as dtstart, so include their master record whenever
+		// it starts before the window end — clients expand occurrences.
 		result = await db.prepare(
 			`SELECT e.* FROM events e JOIN calendars c ON e.calendar_id = c.id
-			 WHERE c.path = ? AND e.dtstart < ? AND e.dtend > ? ORDER BY e.dtstart`
-		).bind(calendarPath, end, start).all();
+			 WHERE c.path = ? AND (e.dtstart < ? AND e.dtend > ? OR (e.has_rrule = 1 AND e.dtstart < ?))
+			 ORDER BY e.dtstart`
+		).bind(calendarPath, end, start, end).all();
 	} else {
 		result = await db.prepare(
 			`SELECT e.* FROM events e JOIN calendars c ON e.calendar_id = c.id
@@ -81,18 +85,19 @@ export async function listEvents(db, calendarPath, start, end) {
 // transaction). The single INSERT ... ON CONFLICT statement also removes the
 // read-then-write race the old SELECT + INSERT/UPDATE pair had.
 // Returns the `updated` timestamp that was stored, for the response ETag.
-export async function upsertEvent(db, calendarId, uid, icsData, dtstart, dtend) {
+export async function upsertEvent(db, calendarId, uid, icsData, dtstart, dtend, hasRrule = 0) {
 	const now = nowSql();
 	await db.batch([
 		db.prepare(
-			`INSERT INTO events (calendar_id, uid, ics_data, dtstart, dtend, updated)
-			 VALUES (?, ?, ?, ?, ?, ?)
+			`INSERT INTO events (calendar_id, uid, ics_data, dtstart, dtend, updated, has_rrule)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(calendar_id, uid) DO UPDATE SET
 			   ics_data = excluded.ics_data,
 			   dtstart = excluded.dtstart,
 			   dtend = excluded.dtend,
-			   updated = excluded.updated`
-		).bind(calendarId, uid, icsData, dtstart, dtend, now),
+			   updated = excluded.updated,
+			   has_rrule = excluded.has_rrule`
+		).bind(calendarId, uid, icsData, dtstart, dtend, now, hasRrule ? 1 : 0),
 		db.prepare('UPDATE calendars SET updated = ? WHERE id = ?').bind(now, calendarId),
 	]);
 	return now;
