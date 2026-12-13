@@ -17,8 +17,8 @@
 	"d1_databases": [
 		{
 			"binding": "CALDAV_DB",
-			"database_name": "caldav-db",
-			"database_id": "2bc0020a-e08b-4893-b8e6-de1743168053"
+			"database_name": "caldav",
+			"database_id": "189a2ec8-cd35-4b0e-9a5d-5bdd2d7e04bb"
 		}
 	]
 }
